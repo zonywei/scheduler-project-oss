@@ -150,3 +150,61 @@ def test_invalid_business_inputs_are_blocked(change):
         rules = {"rule_v2": {"rules": [rule(teacher="未知教师")]}}
     with pytest.raises(ValueError):
         build_course_model(cp_model.CpModel(), io, rules)
+
+
+def test_visual_rule_rows_use_course_schema_and_preserve_all_fixed_slots():
+    """Regression: Codex review on PR #1 (visual timetable serialization)."""
+    import json
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    from scheduler.data.course_problem_reader import load_course_inputs
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required to exercise the visual-rule serializers")
+    source = (Path(__file__).resolve().parents[3] / "scheduler/app/static/formal-v2.js").read_text(encoding="utf-8")
+    slot_label = source[source.index("function formalSlotLabel"):source.index("function formalFixedSlot")]
+    helpers = source[source.index("function formalCourseSlotParts"):source.index("function formalSaveFixedCalendarCell")]
+    script = slot_label + helpers + """
+const asArray = (value) => Array.isArray(value) ? value : [];
+const allRow = { 作用范围: "ALL", 班级: "", 星期: "星期一", 时段: "课程", 节次: 1, 学科: "班会" };
+const kept = formalFixedRowsAfterReplace([allRow], ["三年级A", "三年级B", "三年级C"], "三年级A", "星期一", "课程1");
+console.log(JSON.stringify({
+  fixed: formalVisualFixedRow("course", "三年级A", "星期一", "课程1", "科学", "教师A"),
+  ban: formalVisualBanRow("course", "科学", "星期一", "课程2"),
+  legacyFixed: formalVisualFixedRow("joint", "三年级A", "星期一", "上午1", "科学", "教师A"),
+  legacyBan: formalVisualBanRow("joint", "科学", "星期一", "上午1"),
+  kept,
+}));
+"""
+    # asArray must exist before helpers run; prepend it instead.
+    script = "const asArray = (value) => Array.isArray(value) ? value : [];\n" + script.replace(
+        "const asArray = (value) => Array.isArray(value) ? value : [];\nconst allRow", "const allRow")
+    out = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    rows = json.loads(out.stdout)
+    assert rows["fixed"] == {"作用范围": "CLASS", "班级": "三年级A", "星期": "星期一", "时段": "课程", "节次": 1, "学科": "科学"}
+    assert rows["ban"] == {"学科": "科学", "禁排星期": "星期一", "禁排时段": "课程", "节次": 2}
+    assert rows["legacyFixed"]["节次"] == "上午1" and rows["legacyBan"]["节次"] == "上午1"
+    # Editing 三年级A keeps the ALL fixed slot for the other two classes.
+    assert sorted(row["班级"] for row in rows["kept"]) == ["三年级B", "三年级C"]
+    assert all(row["作用范围"] == "CLASS" and row["学科"] == "班会" for row in rows["kept"])
+    # The serialized rows must be accepted by the course backend as-is.
+    data = load_course_inputs({
+        "teacher_subjects": [
+            {"班级": "三年级A", "科学": "教师A"},
+            {"班级": "三年级B", "科学": "教师B"},
+            {"班级": "三年级C", "科学": "教师C"},
+        ],
+        "day_rules": {
+            "time_grid": [{"时段节次": "课程1", "星期一": 1}, {"时段节次": "课程2", "星期一": 1}],
+            "subject_hours": [{"学科": "科学", "周期课时": 1}],
+            "fixed_slots": [rows["fixed"], *rows["kept"]],
+            "subject_bans": [rows["ban"]],
+            "class_overrides": [],
+        },
+    })
+    assert sorted(cls for cls, _slot in data.fixed_assign) == ["三年级A", "三年级B", "三年级C"]
+    assert len(data.subject_ban_slots["科学"]) == 1

@@ -6,6 +6,8 @@
 
 `ai_orchestrated_optimization/` 保留为内部通用优化能力，产品主线围绕学校需求和可验证课表推进。
 
+> **本仓定位**：排课产品正本（参考应用）。通用优化框架的干净抽取版在 [ai-orchestrated-optimization](https://github.com/zonywei/ai-orchestrated-optimization)。同作者阅卷组：[k12-ai-grading](https://github.com/zonywei/k12-ai-grading)（现行版）与前代 [Yuejuan-marking-workflow-skill](https://github.com/zonywei/Yuejuan-marking-workflow-skill)。
+
 ## WebMCP agent collaboration
 
 The web workspace includes a WebMCP progressive enhancement for compatible browsers. Five structured tools let a browser agent inspect project readiness, review rules, diagnose deterministic conflicts, save a server-validated rule draft for human approval, and prepare the shared Solve view. The tools deliberately do not activate rules, start a solve, or publish a timetable; those consequential steps remain visible human decisions.

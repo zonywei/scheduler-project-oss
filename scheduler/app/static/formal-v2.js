@@ -633,20 +633,55 @@ function formalOpenFixedCourseDialog(day, slot) {
   root.innerHTML = `<div class="formal-fixed-course-modal" role="dialog" aria-modal="true" aria-labelledby="formalFixedCourseTitle"><header><span>${escapeHtml(FORMAL_DAY_SHORT[day])} · ${escapeHtml(slot)}</span><h2 id="formalFixedCourseTitle">选择固定课程</h2><p>固定课程会写入固定课位表，并在排课时优先占用该格。</p></header><div class="editor-grid"><div class="field-group"><label for="formalFixedClass">班级</label><select id="formalFixedClass">${classes.map((name) => `<option value="${escapeAttr(name)}" ${name === selectedClass ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select></div><div class="field-group"><label for="formalFixedSubject">课程名称</label>${subjects.length ? `<select id="formalFixedSubject">${subjects.map((name) => `<option value="${escapeAttr(name)}">${escapeHtml(name)}</option>`).join("")}</select>` : `<input id="formalFixedSubject" placeholder="例如：班会">`}</div></div><footer><button type="button" class="secondary" data-action="close-modal">取消</button><button type="button" data-action="save-fixed-calendar-cell" data-day="${escapeAttr(day)}" data-slot="${escapeAttr(slot)}">确定固定</button></footer></div>`;
 }
 
+function formalCourseSlotParts(slot) {
+  const parts = String(slot || "").match(/^(.+?)(\d+)$/);
+  if (!parts) throw new Error("固定安排的时间格格式无效");
+  return { 时段: parts[1], 节次: Number(parts[2]) };
+}
+
+function formalVisualFixedRow(mode, className, day, slot, subject, teacher) {
+  if (mode === "course") {
+    return { 作用范围: "CLASS", 班级: className, 星期: day, ...formalCourseSlotParts(slot), 学科: subject };
+  }
+  return { 班级: className, 星期: day, 节次: slot, 学科: subject, 教师: teacher };
+}
+
+function formalVisualBanRow(mode, subject, day, slot) {
+  if (mode === "course") {
+    const parts = formalCourseSlotParts(slot);
+    return { 学科: subject, 禁排星期: day, 禁排时段: parts.时段, 节次: parts.节次 };
+  }
+  return { 学科: subject, 星期: day, 节次: slot, 原因: "课表式规则设置" };
+}
+
+function formalFixedRowsAfterReplace(rows, classNames, className, day, slot) {
+  const existing = asArray(rows);
+  const sameSlot = (item) => String(item?.星期 || "") === day && formalSlotLabel(item) === slot;
+  const kept = [];
+  existing.forEach((item) => {
+    if (sameSlot(item) && String(item?.作用范围 || "").toUpperCase() === "ALL") {
+      // Editing one class must not drop the all-class fixed slot for the rest:
+      // expand it into per-class rows for every other class.
+      classNames.filter((name) => name !== className).forEach((name) => {
+        const already = existing.some((row) => sameSlot(row) && String(row?.班级 || "") === name);
+        if (!already) kept.push({ ...item, 作用范围: "CLASS", 班级: name });
+      });
+      return;
+    }
+    if (sameSlot(item) && String(item?.班级 || "") === className) return;
+    kept.push(item);
+  });
+  return kept;
+}
+
 function formalSaveFixedCalendarCell(day, slot) {
   const className = String($("formalFixedClass")?.value || "").trim();
   const subject = String($("formalFixedSubject")?.value || "").trim();
   if (!className || !subject) throw new Error("请选择班级和课程名称");
   const teacherRow = state.teachers.find((row) => String(row?.班级 || "") === className) || {};
   const teacher = String(teacherRow?.[subject] || "").trim();
-  const fixed = asArray(state.dayRules?.fixed_slots).filter((item) => !((String(item?.作用范围 || "").toUpperCase() === "ALL" || String(item?.班级 || "") === className) && String(item?.星期 || "") === day && formalSlotLabel(item) === slot));
-  if (state.solveMode === "course") {
-    const parts = slot.match(/^(.+?)(\d+)$/);
-    if (!parts) throw new Error("固定安排的时间格格式无效");
-    fixed.push({ 作用范围: "CLASS", 班级: className, 星期: day, 时段: parts[1], 节次: Number(parts[2]), 学科: subject });
-  } else {
-    fixed.push({ 班级: className, 星期: day, 节次: slot, 学科: subject, 教师: teacher });
-  }
+  const fixed = formalFixedRowsAfterReplace(state.dayRules?.fixed_slots, formalClassNames(), className, day, slot);
+  fixed.push(formalVisualFixedRow(state.solveMode, className, day, slot, subject, teacher));
   const rows = asArray(state.dayRules?.time_grid).map((row) => formalSlotLabel(row) === slot ? { ...row, [day]: 1 } : row);
   state.dayRules = { ...state.dayRules, fixed_slots: fixed, time_grid: rows };
   state.formalCalendarClass = className;
@@ -1028,14 +1063,14 @@ async function formalSaveVisualRule() {
     const rows = asArray(state.dayRules?.fixed_slots).map(stripRowIndex);
     selected.forEach(([day, slot]) => {
       const exists = rows.some((item) => (String(item?.作用范围 || "").toUpperCase() === "ALL" || String(item?.班级 || "") === className) && String(item?.星期 || "") === day && formalSlotLabel(item) === slot && String(item?.学科 || "") === subject);
-      if (!exists) rows.push({ 班级: className, 星期: day, 节次: slot, 学科: subject, 教师: teacher });
+      if (!exists) rows.push(formalVisualFixedRow(state.solveMode, className, day, slot, subject, teacher));
     });
     await api("/api/day-rules", { method: "POST", body: { table: "fixed_slots", rows, source: "rules.visual_timetable", reason: `课表式规则：${className}${subject}固定 ${selected.length} 格`, actor: "web" } });
   } else {
     const rows = asArray(state.dayRules?.subject_bans).map(stripRowIndex);
     selected.forEach(([day, slot]) => {
       const exists = rows.some((item) => String(item?.学科 || "") === subject && String(item?.星期 || "") === day && formalSlotLabel(item) === slot);
-      if (!exists) rows.push({ 学科: subject, 星期: day, 节次: slot, 原因: "课表式规则设置" });
+      if (!exists) rows.push(formalVisualBanRow(state.solveMode, subject, day, slot));
     });
     await api("/api/day-rules", { method: "POST", body: { table: "subject_bans", rows, source: "rules.visual_timetable", reason: `课表式规则：${subject}禁排 ${selected.length} 格`, actor: "web" } });
   }
